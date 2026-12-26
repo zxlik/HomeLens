@@ -1,0 +1,41 @@
+name: Android APK
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare Android SDK and LibVLC
+        shell: pwsh
+        run: |
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" "platforms;android-35" "build-tools;36.0.0"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.6.5/libvlc-all-3.6.5.aar' -OutFile Android/libvlc.aar
+      - name: Build and verify signed APK
+        shell: pwsh
+        env:
+          KEY_B64: ${{ secrets.HOMELENS_P12_BASE64 }}
+          KEY_PASS: ${{ secrets.HOMELENS_P12_PASSWORD }}
+        run: |
+          $env:HOMELENS_KEY = Join-Path $env:RUNNER_TEMP 'homelens.p12'
+          $pw = Join-Path $env:RUNNER_TEMP 'homelens.pass'
+          try {
+            [IO.File]::WriteAllBytes($env:HOMELENS_KEY,[Convert]::FromBase64String($env:KEY_B64))
+            [IO.File]::WriteAllText($pw,$env:KEY_PASS)
+            Remove-Item Env:KEY_B64,Env:KEY_PASS
+            python Android/build.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $env:HOMELENS_KEY,$pw -Force -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HomeLens-Android
+          path: release/HomeLens-*-Android.apk
+          if-no-files-found: error

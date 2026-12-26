@@ -1,9 +1,7 @@
 """Build a signed Android 8+ LibVLC client with the installed Android SDK."""
 from pathlib import Path
-import os,subprocess,tempfile,zipfile,hashlib,argparse,secrets
-parser=argparse.ArgumentParser()
-parser.add_argument('--parallel',action='store_true',help='Build a separately signed, co-installable app')
-parallel=parser.parse_args().parallel
+import os,subprocess,tempfile,zipfile,hashlib
+from xml.etree import ElementTree
 root=Path(__file__).resolve().parent
 os.chdir(root)
 sdk=Path(os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME') or r'D:\Android\Sdk')
@@ -14,11 +12,9 @@ out=root.parent/'release'
 out.mkdir(exist_ok=True)
 (root.parent/'.work').mkdir(exist_ok=True)
 def run(*args): subprocess.run([str(a) for a in args],check=True)
-key=Path(os.environ.get('HOMELENS_KEY',root/'.signing/lens.p12'))
-if parallel:
-    key=Path(os.environ.get('HOMELENS_PARALLEL_KEY',root/'.signing/parallel.p12'))
+key=Path(os.environ.get('HOMELENS_KEY',root/'.signing/ts-test.p12'))
 pw=key.with_suffix('.pass')
-if not key.exists(): raise RuntimeError('Set HOMELENS_PARALLEL_KEY (--parallel) or HOMELENS_KEY to the signing .p12 with its adjacent .pass')
+if not key.exists() or not pw.exists(): raise RuntimeError('Missing signing .p12 or its adjacent .pass for this package')
 with tempfile.TemporaryDirectory(dir=root.parent/'.work') as d:
     stage=Path(d)
     for x in ['gen','classes','dex']:(stage/x).mkdir()
@@ -32,13 +28,9 @@ with tempfile.TemporaryDirectory(dir=root.parent/'.work') as d:
     run(a,'compile','--dir','res','-o',stage/'r.zip')
     run(a,'compile','--dir',stage/'res','-o',stage/'lib.zip')
     manifest=root/'AndroidManifest.xml'
-    flags=[]
-    if parallel:
-        local=stage/'AndroidManifest.xml'
-        local.write_text(manifest.read_text(encoding='utf8').replace('android:label="拾景"','android:label="拾景 2.1"'),encoding='utf8')
-        manifest=local
-        flags=['--rename-manifest-package','cn.homelens.gallery.local']
-    run(a,'link',*flags,'--extra-packages','org.videolan',stage/'lib.zip','-I',android,'--manifest',manifest,'--java',stage/'gen','-o',stage/'base.apk',stage/'r.zip')
+    version=ElementTree.parse(manifest).getroot().attrib['{http://schemas.android.com/apk/res/android}versionName']
+    # Keep this application id and signing certificate for all future updates.
+    run(a,'link','--rename-manifest-package','cn.homelens.gallery.tstest','--extra-packages','org.videolan',stage/'lib.zip','-I',android,'--manifest',manifest,'--java',stage/'gen','-o',stage/'base.apk',stage/'r.zip')
     run(j/'javac.exe','-encoding','UTF-8','-source','8','-target','8','-Xlint:-options','-d',stage/'classes',
         '-bootclasspath',str(android)+os.pathsep+str(bt/'core-lambda-stubs.jar'),'-classpath',stage/'classes.jar',*root.glob('*.java'),*(stage/'gen').rglob('*.java'))
     run(j/'jar.exe','cf',stage/'app.jar','-C',stage/'classes','.')
@@ -49,8 +41,10 @@ with tempfile.TemporaryDirectory(dir=root.parent/'.work') as d:
             if name.startswith('jni/') and name.endswith('.so'): apk.writestr('lib/'+name[4:],vlc.read(name))
     run(bt/'zipalign.exe','-f','-P','16','4',stage/'base.apk',stage/'aligned.apk')
     sign=[j/'java.exe','-jar',bt/'lib/apksigner.jar']
-    dest=out/('HomeLens-2.3.0-Local.apk' if parallel else 'HomeLens-Android.apk')
+    dest=out/f'HomeLens-{version}-Android.apk'
     run(*sign,'sign','--ks',key,'--ks-pass','file:'+str(pw),'--v4-signing-enabled','false','--out',dest,stage/'aligned.apk')
-    run(*sign,'verify','--verbose',dest)
+    cert=subprocess.check_output([*sign,'verify','--verbose','--print-certs',dest])
+    if b'certificate SHA-256 digest: 3f725144b0ee0e5a9363d00b35d41fbf2710e41786ba78f3afb4096684f2ec59' not in cert:
+        raise RuntimeError('Unexpected signing certificate. Do not publish this APK.')
     run(bt/'zipalign.exe','-c','-P','16','4',dest)
     print(dest,dest.stat().st_size,hashlib.sha256(dest.read_bytes()).hexdigest())

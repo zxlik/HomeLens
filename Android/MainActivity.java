@@ -1296,6 +1296,8 @@ public final class MainActivity extends Activity {
     }
     int track;
     boolean live,waitForFull,boost;
+    boolean originalTs,probeStarted;
+    long estimatedLength;
     final ExecutorService cleanup=Executors.newSingleThreadExecutor();
     void stopBoost(){
         if(!boost)return;
@@ -1337,6 +1339,8 @@ public final class MainActivity extends Activity {
     }
     void startVideo(String url,int id){
         try{
+            originalTs=!compatible&&!live&&TsDuration.supports(current.optString("name"));
+            estimatedLength=0;probeStarted=false;
             if(engine==null)engine=new LibVLC(this,new ArrayList<>(Arrays.asList("--network-caching=1400","--no-video-title-show","--no-snapshot-preview")));
             MediaPlayer mp=new MediaPlayer(engine);player=mp;
             mp.setUseOrientationFromBounds(true);
@@ -1348,7 +1352,10 @@ public final class MainActivity extends Activity {
                 if(player!=mp||track!=id)return;
                 switch(e.type){
                     case MediaPlayer.Event.Playing:
-                        showHint("");orientVideo();mp.setRate(rate);if(resumeAt>0){mp.setTime(resumeAt);resumeAt=0;}
+                        showHint("");orientVideo();mp.setRate(rate);
+                        if(originalTs&&mp.getLength()<=0){
+                            if(!probeStarted)probeDuration(mp,url,id);
+                        }else resumeVideo();
                         if(!foreground)mp.pause();bars(true);break;
                     case MediaPlayer.Event.EncounteredError:
                         ui.post(()->{if(player==mp&&!finished){
@@ -1407,11 +1414,66 @@ public final class MainActivity extends Activity {
         long s=Math.max(0,value/1000);return s<3600?String.format(Locale.ROOT,"%02d:%02d",s/60,s%60)
                 :String.format(Locale.ROOT,"%d:%02d:%02d",s/3600,s/60%60,s%60);
     }
+    void probeDuration(MediaPlayer mp,String url,int id){
+        probeStarted=true;
+        io.execute(()->{
+            long ms;
+            try{ms=TsDuration.probe(url);}catch(IOException|RuntimeException ignored){ms=0;}
+            final long result=ms;
+            ui.post(()->{
+                if(player!=mp||id!=track||finished)return;
+                estimatedLength=result;
+                resumeVideo();
+            });
+        });
+    }
+    long duration(){
+        long length=player.getLength();
+        return length>0?length:estimatedLength;
+    }
+    float fraction(){
+        float f=player.getPosition();
+        return f>=0&&f<=1?f:0;
+    }
+    long elapsed(){
+        long at=player.getTime();
+        if(estimatedLength>0&&player.getLength()<=0&&(at<=0||at>estimatedLength))
+            return Math.round(fraction()*(double)estimatedLength);
+        return Math.max(0,at);
+    }
+    void resumeVideo(){
+        if(live){resumeAt=0;return;}
+        if(resumeAt<=0)return;
+        if(duration()>0)seekTo(resumeAt);
+        else {player.setTime(resumeAt);resumeAt=0;}
+    }
+    void seekTo(long ms){
+        if(player==null||live)return;
+        long length=duration();
+        if(length<=0)return;
+        resumeAt=0;
+        ms=Math.max(0,Math.min(length-1,ms));
+        // Without a native length the TS demuxer can still seek by file position.
+        if(originalTs&&player.getLength()<=0)player.setPosition((float)ms/length);
+        else player.setTime(ms);
+    }
+    void seekFraction(float f){
+        if(player==null||live)return;
+        resumeAt=0;
+        long length=duration();
+        if(length>0)seekTo(Math.round(f*(double)length));
+        else if(originalTs)player.setPosition(Math.max(0,Math.min(1,f)));
+    }
+    String percent(float f){return Math.round(f*100)+"%";}
     final Runnable tick=new Runnable(){
         public void run(){
             if(player==null||!foreground)return;
-            long length=player.getLength(),at=player.getTime();
-            if(!dragging){clock.setText(time(at)+"  /  "+time(length));seek.setProgress(length>0?(int)(10000*at/length):0);}
+            long length=duration(),at=elapsed();
+            if(!dragging){
+                float progress=length>0?(float)at/length:originalTs?fraction():0;
+                clock.setText(time(at)+"  /  "+(length>0?time(length):originalTs?percent(progress):"--:--"));
+                seek.setProgress(Math.round(10000*progress));
+            }
             if(!autoOriented&&!manual&&player.isPlaying())orientVideo();
             playIcon();screen.setKeepScreenOn(player.isPlaying());
             ui.postDelayed(this,500);
@@ -1434,8 +1496,8 @@ public final class MainActivity extends Activity {
     boolean readingFrame,frameScheduled;
     final Runnable readFrame=this::requestFrame;
     void previewAt(long ms){
-        if(live||previewFrame==null||player==null||player.getLength()<=0)return;
-        long sec=Math.min(Math.max(0,ms),player.getLength()-1)/1000;
+        if(live||previewFrame==null||player==null||duration()<=0)return;
+        long sec=Math.min(Math.max(0,ms),duration()-1)/1000;
         String path="/frame/"+current.optString("id")+"/"+sec;
         if(path.equals(wantedFrame))return;
         boolean first=wantedFrame.isEmpty();
@@ -1479,7 +1541,7 @@ public final class MainActivity extends Activity {
         layer(previewFrame,dp(160),dp(90),Gravity.CENTER);
         previewFrame.setTranslationY(-dp(51));
         source=btn("原视频",()->{
-            if(player!=null)resumeAt=Math.max(0,player.getTime());
+            if(player!=null)resumeAt=elapsed();
             requestVideo(!compatible);
         });
         source.setBackground(ripple(GLASS,20));add(header,source,-2,40,0);
@@ -1506,12 +1568,13 @@ public final class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar s){dragging=true;ui.removeCallbacks(hide);}
             public void onProgressChanged(SeekBar s,int v,boolean user){
                 if(user&&player!=null){
-                    long target=player.getLength()*v/10000;
-                    clock.setText(time(target)+"  /  "+time(player.getLength()));previewAt(target);
+                    long length=duration(),target=length*v/10000;
+                    if(length>0){clock.setText(time(target)+"  /  "+time(length));previewAt(target);}
+                    else if(originalTs)clock.setText(percent(v/10000f));
                 }
             }
             public void onStopTrackingTouch(SeekBar s){
-                hideFrame();dragging=false;if(player!=null&&player.getLength()>0)player.setTime(player.getLength()*s.getProgress()/10000);bars(true);
+                hideFrame();dragging=false;seekFraction(s.getProgress()/10000f);bars(true);
             }
         });
         controls.addView(seek,new LinearLayout.LayoutParams(-1,dp(36)));
@@ -1532,7 +1595,16 @@ public final class MainActivity extends Activity {
         add(r,fitButton,44,44,0);
         controls.addView(r,new LinearLayout.LayoutParams(-1,-2));
     }
-    void skip(long offset){if(live){msg("转码完成后重新打开即可跳转");return;}if(player!=null&&player.getLength()>0)player.setTime(Math.max(0,Math.min(player.getLength(),player.getTime()+offset)));bars(true);}
+    void skip(boolean forward){
+        if(live){msg("转码完成后重新打开即可跳转");return;}
+        if(player==null)return;
+        if(duration()>0){
+            seekTo(elapsed()+(forward?10000:-10000));msg(forward?"快进 10 秒":"后退 10 秒");
+        }else if(originalTs){
+            seekFraction(fraction()+(forward ? .01f : -.01f));msg(forward?"快进 1%":"后退 1%");
+        }
+        bars(true);
+    }
     void gestures(){
         int t=version;
         ScaleGestureDetector pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
@@ -1569,14 +1641,14 @@ public final class MainActivity extends Activity {
                     photo.zoomTo(photo.view.zoom>1.01f?1f:2.75f,e.getX(),e.getY());
                 }else if(e.getX()<screen.getWidth()*.28f||e.getX()>screen.getWidth()*.72f){
                     boolean forward=e.getX()>screen.getWidth()/2f;
-                    skip(forward?10000:-10000);msg(forward?"快进 10 秒":"后退 10 秒");
+                    skip(forward);
                 }else toggle();
                 return true;
             }
         });
         View surface=screen;
         surface.setOnTouchListener(new View.OnTouchListener(){
-            float x,y,px,py;long start,target;boolean multi,swipe,vertical;
+            float x,y,px,py,startFraction,targetFraction;long start,target;boolean multi,swipe,vertical,byFraction;
             float brightness;int volume;android.media.AudioManager audio=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
             public boolean onTouch(View v,MotionEvent e){
                 if(version!=t)return true;
@@ -1601,7 +1673,10 @@ public final class MainActivity extends Activity {
                             brightness=getWindow().getAttributes().screenBrightness;
                             if(brightness<0)brightness=android.provider.Settings.System.getInt(getContentResolver(),"screen_brightness",128)/255f;
                             volume=audio.getStreamVolume(3);
-                        }start=player==null?0:Math.max(0,player.getTime());
+                        }
+                        start=player==null?0:elapsed();
+                        byFraction=player!=null&&originalTs&&duration()<=0;
+                        if(byFraction)startFraction=fraction();
                         if(photo!=null){
                             pageLayer.animate().cancel();resetPull();pageLayer.setTranslationX(0);pageLayer.setAlpha(1);
                             neighbor.animate().cancel();neighbor.setVisibility(View.GONE);
@@ -1632,8 +1707,13 @@ public final class MainActivity extends Activity {
                             screen.setBackgroundColor(Color.argb(Math.max(30,255-(int)(480*fraction)),0,0,0));
                         }else if(photo!=null&&Math.abs(dx)>dp(8)&&Math.abs(dx)>Math.abs(dy)*1.5){
                             slide(dx);
-                        }else if(player!=null&&!live&&player.getLength()>0&&(swipe||Math.abs(dx)>dp(13)&&Math.abs(dx)>Math.abs(dy)*1.4)){
-                            swipe=true;long len=player.getLength();
+                        }else if(player!=null&&!live&&(byFraction||duration()>0)&&(swipe||Math.abs(dx)>dp(13)&&Math.abs(dx)>Math.abs(dy)*1.4)){
+                            swipe=true;
+                            if(byFraction){
+                                targetFraction=Math.max(0,Math.min(1,startFraction+dx/v.getWidth()));
+                                showHint(percent(targetFraction));break;
+                            }
+                            long len=duration();
                             target=Math.max(0,Math.min(len-1,start+(long)(dx/v.getWidth()*Math.min(180000,len))));
                             previewAt(target);showHint((target>=start?"+":"−")+Math.abs(target-start)/1000+" 秒\n"+time(target)+"  /  "+time(len));
                         }break;
@@ -1645,7 +1725,9 @@ public final class MainActivity extends Activity {
                                 pageLayer.animate().translationY(v.getHeight()).alpha(0).setDuration(160)
                                     .withEndAction(()->{if(version==t)closeViewer();}).start();
                             else resetSlide();
-                        }else if(vertical)showHint("");else if(swipe){showHint("");if(!multi&&player!=null)player.setTime(target);}
+                        }else if(vertical)showHint("");else if(swipe){
+                            showHint("");if(!multi){if(byFraction)seekFraction(targetFraction);else seekTo(target);}
+                        }
                         else if(!multi&&photo!=null&&photo.view.zoom==1&&Math.abs(dx)>dp(48)&&Math.abs(dx)>Math.abs(dy)*1.5)adjacent(dx<0?1:-1);
                         else if(photo!=null)resetSlide();
                 }
@@ -1655,8 +1737,8 @@ public final class MainActivity extends Activity {
     }
     String markKey(JSONObject e){return "viewed."+base+"."+e.optString("id");}
     void remember(){
-        if(player==null||finished)return;
-        long at=player.getTime(),length=player.getLength();
+        if(player==null||finished||resumeAt>0)return;
+        long at=elapsed(),length=duration();
         if(at<=0)return;
         SharedPreferences.Editor edit=prefs.edit();
         if(at>3000)edit.putLong("pos."+current.optString("id"),at);
