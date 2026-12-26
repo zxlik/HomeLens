@@ -73,6 +73,10 @@ internal sealed partial class Dashboard : Form
 	private bool closing;
 
 	private int ticks;
+    protected override void WndProc(ref Message m){
+        base.WndProc(ref m);
+        if(m.Msg==0x219 && (m.WParam.ToInt64()==0x8000||m.WParam.ToInt64()==0x8004))ticks=249;
+    }
 
 	private bool checking;
 
@@ -80,7 +84,7 @@ internal sealed partial class Dashboard : Form
 	{
 		Dashboard dashboard = this;
 		SuspendLayout();
-		Text = "拾景  ·  共享文件夹 2.1.2";
+		Text = "拾景  ·  共享文件夹 2.2.0";
 		base.AutoScaleDimensions = new SizeF(96f, 96f);
 		base.AutoScaleMode = AutoScaleMode.Dpi;
 		Font = new Font("Microsoft YaHei UI", 10f);
@@ -96,7 +100,7 @@ internal sealed partial class Dashboard : Form
 		Place(new Label
 		{
 			ForeColor = green
-		}, 124, 27, 340, 34, "共享文件夹   /   电脑端 2.1.2");
+		}, 124, 27, 340, 34, "共享文件夹   /   电脑端 2.2.0");
 		Title("手机连接", 32, 82, 166);
 		Place(network, 182, 88, 408, 34);
 		Btn(power, "开启局域网", 606, 83, 188, Toggle, vivid: true);
@@ -181,7 +185,8 @@ internal sealed partial class Dashboard : Form
 				dashboard.status.Text = dashboard.lib.Status;
 				dashboard.quota.Text = $"{(double)st.Item1 / 1000000000.0:N3} GB  /  200 GB      本次已清理 {st.Item2:N0} 份缓存";
 				dashboard.meter.Value = (int)Math.Min(1000L, st.Item1 * 1000 / 200000000000L);
-				if (++dashboard.ticks % 6 == 0 && !dashboard.checking)
+				dashboard.lib.FlushChanges();
+                if (++dashboard.ticks % 250 == 0 && !dashboard.checking)
 				{
 					dashboard.checking = true;
 					try
@@ -189,7 +194,7 @@ internal sealed partial class Dashboard : Form
 						if (await Task.Run((Func<bool>)dashboard.lib.Mount) && !dashboard.cancel.IsCancellationRequested)
 						{
 							dashboard.RefreshList();
-							_ = dashboard.lib.Scan();
+							dashboard.lib.UpdateWatches();
 						}
 					}
 					catch (IOException)
@@ -426,7 +431,7 @@ internal sealed partial class Dashboard : Form
 		button.Enabled = enabled;
 		RefreshList();
 		pulse.Start();
-		_ = lib.Scan();
+		lib.Observe();
 	}
 
 	private void AddFolder(object? sender, EventArgs args)
@@ -452,7 +457,7 @@ internal sealed partial class Dashboard : Form
 			{
 				lib.Add(Source.Create(d.SelectedPath, label));
 				RefreshList();
-				lib.Scan();
+				lib.UpdateWatches();
 			}
 			catch (Exception ex)
 			{
@@ -480,7 +485,7 @@ internal sealed partial class Dashboard : Form
 		{
 			lib.Remove(s.Id);
 			RefreshList();
-			lib.Scan();
+			lib.UpdateWatches();
 		}
 		catch (Exception ex)
 		{

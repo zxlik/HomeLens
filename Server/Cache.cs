@@ -210,7 +210,7 @@ public sealed class Cache : IDisposable
 			{
 				CheckPath(e.Path);
 				RejectLink(e.Path);
-				return File.Open(e.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+				return File.Open(e.Path, FileMode.Open, FileAccess.Read, FileShare.Read|FileShare.Delete);
 			}
 			catch (FileNotFoundException)
 			{

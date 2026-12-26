@@ -245,7 +245,15 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 			}
 			return (data == null) ? Results.NotFound() : Results.Bytes(data, "image/jpeg");
 		});
-		web.MapGet("/detail/{id}", (Func<string, HttpContext, Task<IResult>>)async delegate(string id, HttpContext ctx)
+		web.MapGet("/region/{id}/{x:int}/{y:int}/{w:int}/{h:int}",(Func<string,int,int,int,int,HttpContext,Task<IResult>>)(async (id,x,y,w,h,c)=>{
+            if(x<0||y<0||w<1||h<1||w>10000||h>10000||x>10000-w||y>10000-h)return Results.BadRequest();
+            var view=lib.View;
+            if(!view.Lookup.TryGetValue(id,out var it)||it.Video)return Results.NotFound();
+            var path=view.Sources[it.Root].Resolve(it);
+            if(path==null)return Results.NotFound();
+            return Results.Bytes(await lib.Renderer.Region(path,x,y,w,h,c.RequestAborted),"image/jpeg");
+        }));
+        web.MapGet("/detail/{id}", (Func<string, HttpContext, Task<IResult>>)async delegate(string id, HttpContext ctx)
 		{
 			Library.Snapshot view = lib.View;
 			if (!view.Lookup.TryGetValue(id, out Item x) || x.Video)
@@ -273,14 +281,14 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 		}));
 		web.MapPost("/ticket/{id}",(Func<string,HttpContext,IResult>)((id,c)=>{
             if(!lib.View.Lookup.TryGetValue(id,out var item)||!item.Video)return Results.NotFound();
-            string route=(c.Request.Query["copy"]=="1"?"/play/":"/file/")+id;
+            string route=(c.Request.Query["live"]=="1"?"/watch/":c.Request.Query["copy"]=="1"?"/play/":"/file/")+id;
             long until=DateTimeOffset.UtcNow.AddHours(12).ToUnixTimeSeconds();
             string proof=Sign(route,c.Connection.RemoteIpAddress!,until);
             return Results.Json(new { path=$"{route}?exp={until}&proof={proof}" });
         }));
         web.MapMethods("/file/{id}",new[]{"GET","HEAD"}, (Func<string, IResult>)((string id) => FileResult(id, converted: false)));
 		web.MapMethods("/play/{id}",new[]{"GET","HEAD"}, (Func<string, IResult>)((string id) => FileResult(id, converted: true)));
-		web.MapGet("/watch/{id}", (Func<string, HttpContext, IResult>)Watch);
+		web.MapMethods("/watch/{id}",new[]{"GET","HEAD"}, (Func<string, HttpContext, IResult>)Watch);
 		web.MapPost("/convert/{id}", (Func<string, HttpContext, IResult>)((id, ctx) => ConvertStatus(id, true, ctx.Request.Query["mode"].ToString())));
 		web.MapGet("/convert/{id}", (Func<string, HttpContext, IResult>)((id, ctx) => ConvertStatus(id, false, ctx.Request.Query["mode"].ToString())));
 		await web.StartAsync();
@@ -294,7 +302,7 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
     bool ValidStream(HttpRequest req,IPAddress ip){
         if(req.Method!="GET" && req.Method!="HEAD")return false;
         string path=req.Path.Value??"";
-        if(!path.StartsWith("/file/",StringComparison.Ordinal)&&!path.StartsWith("/play/",StringComparison.Ordinal))return false;
+        if(!path.StartsWith("/file/",StringComparison.Ordinal)&&!path.StartsWith("/watch/",StringComparison.Ordinal)&&!path.StartsWith("/play/",StringComparison.Ordinal))return false;
         if(!long.TryParse(req.Query["exp"],out long until)||until<DateTimeOffset.UtcNow.ToUnixTimeSeconds())return false;
         return req.Query["proof"].ToString()==Sign(path,ip,until);
     }
@@ -341,7 +349,7 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
         var media=new List<object>();
         for(;i<end && page.Count+media.Count<60;i++){
             if(i<folders.Length){
-                var d=folders[i];page.Add(new {name=d.Name,count=d.Matching(kind),latest=d.Latest(kind)});
+                var d=folders[i];page.Add(new {name=d.Name,cover=kind=="video"?null:d.Cover,count=d.Matching(kind),latest=d.Latest(kind)});
             }else{
                 int j=i-folders.Length;
                 var x=files[sort=="old"||sort=="reverse"?files.Count-1-j:j];
@@ -470,7 +478,10 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 			return Results.NotFound();
 		string key = id + (ctx.Request.Query["type"] == "copy" ? ".remux.mp4" : ".mp4");
 		if (!lib.CacheStore.Streaming(key)) return FileResult(id, true);
-		// Only the final MP4 supports arbitrary byte ranges.
+		if(ctx.Request.Method=="HEAD"){
+            ctx.Response.ContentType="video/mp4";return Results.Empty;
+        }
+        // Only the final MP4 supports arbitrary byte ranges.
 		return Results.Stream(async body =>
 		{
 			System.Threading.Interlocked.Increment(ref followers);
@@ -486,7 +497,19 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 	private long lastPoll;
 	private int followers;
 
-	private IResult ConvertStatus(string id, bool start, string mode)
+	private async Task ExpireIdle(System.Threading.CancellationTokenSource job){
+        while(true){
+            await Task.Delay(5000);
+            lock(jobGate){
+                if(jobCancel!=job||stopping)return;
+                if(System.Threading.Volatile.Read(ref followers)==0&&Environment.TickCount64-lastPoll>30000){
+                    job.Cancel();return;
+                }
+            }
+        }
+    }
+
+    private IResult ConvertStatus(string id, bool start, string mode)
 	{
 		var view = lib.View;
 		if (!view.Lookup.TryGetValue(id, out Item x) || !x.Video)
@@ -524,7 +547,8 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 			autoJob = auto || mode == "full";
 			lastPoll = Environment.TickCount64;
 			var cancel = jobCancel = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
-			worker = Task.Run(async () =>
+			if(autoJob)_=ExpireIdle(cancel);
+            worker = Task.Run(async () =>
 			{
 				string? error = null;
 				try { await lib.Renderer.ConvertVideo(x, path, auto, cancel.Token); }

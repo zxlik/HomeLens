@@ -142,6 +142,12 @@ internal static class Diagnostics
                leaf.GetProperty("items").GetArrayLength()!=1 ||
                reverse[1].GetProperty("id").GetString()!=video.Id)throw new IOException("level filter/order failed");
             File.AppendAllText(Path.Combine(folder,"formats.txt"),"PASS level-only search, 71 folders, type, date, natural order, reverse playlist\n");
+            var region=await client.GetByteArrayAsync("/region/"+item.Id+"/0/0/5000/2500");
+            using(var part=Image.FromStream(new MemoryStream(region)))
+                if(part.Width!=32||part.Height!=16)throw new IOException("crop dimensions");
+            if((await client.GetAsync("/region/"+item.Id+"/9000/0/5000/5000")).StatusCode!=HttpStatusCode.BadRequest)
+                throw new IOException("region bounds");
+            if(first.GetProperty("folders")[0].GetProperty("cover").GetString()==null)throw new IOException("cover");
             var batch=await Task.WhenAll(Enumerable.Range(0,4).Select(_=>client.GetByteArrayAsync("/img/"+item.Id+"/s")));
             var cover=await client.GetByteArrayAsync("/img/"+video.Id+"/s");
             long listed=cache.Stats.bytes;
@@ -215,6 +221,21 @@ internal static class Diagnostics
 			await CheckTransport(client, ts, "auto", "copy", stop.Token);
 			await CheckTransport(client, m2ts, "auto", "full", stop.Token);
 			await CheckTransport(client, ts, "full", "full", stop.Token);
+            using var live=JsonDocument.Parse(await (await client.PostAsync("/ticket/"+ts+"?live=1",new StringContent(""))).Content.ReadAsStringAsync());
+            await CheckRange(bare,live.RootElement.GetProperty("path").GetString(),stop.Token);
+            lib.Observe();await lib.Finished;
+            var added=Path.Combine(src,"incremental.jpg");
+            File.Copy(Path.Combine(src,"测试.jpg"),added);
+            async Task WaitChange(bool expected){
+                for(int i=0;i<20;i++){
+                    await Task.Delay(200);lib.FlushChanges();await lib.Finished;
+                    if(lib.View.Items.Any(x=>x.Relative=="incremental.jpg")==expected)return;
+                }
+                throw new IOException("watcher");
+            }
+            await WaitChange(true); File.Delete(added); await WaitChange(false);
+            File.AppendAllText(Path.Combine(folder,"formats.txt"),"PASS region dimensions and bounds, folder cover, signed watch, incremental add/delete\n");
+            stop.Cancel();
 		}
 		finally
 		{
@@ -293,7 +314,12 @@ internal static class Diagnostics
 			}
 			if (state != "busy") throw new IOException(state);
 			if (json.GetProperty("streaming").GetBoolean())
-				streaming ??= client.GetByteArrayAsync("/watch/" + id + "?type=" + expected, ct);
+				{
+                    if(expected=="full"&&streaming==null){
+                        using var grant=JsonDocument.Parse(await (await client.PostAsync("/ticket/"+id+"?live=1",new StringContent(""))).Content.ReadAsStringAsync());
+                        streaming=client.GetByteArrayAsync(grant.RootElement.GetProperty("path").GetString(),ct);
+                    }else streaming ??= client.GetByteArrayAsync("/watch/" + id + "?type=" + expected, ct);
+                }
 			await Task.Delay(30, ct);
 		}
 		if (streaming != null)

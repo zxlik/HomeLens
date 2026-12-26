@@ -26,6 +26,16 @@ final class PhotoTransform {
         x=clamp(dx,(displayWidth*zoom-width)/2);
         y=clamp(dy,(displayHeight*zoom-height)/2);
     }
+    // Coordinates in ten-thousandths of the auto-oriented original.
+    int[] region(){
+        if(zoom<1.6f||width<=0||height<=0)return null;
+        float w=displayWidth*zoom,h=displayHeight*zoom;
+        int l=Math.max(0,(int)(5000-10000*(width*.55f+x)/w));
+        int t=Math.max(0,(int)(5000-10000*(height*.55f+y)/h));
+        int r=Math.min(10000,(int)Math.ceil(5000+10000*(width*.55f-x)/w));
+        int b=Math.min(10000,(int)Math.ceil(5000+10000*(height*.55f-y)/h));
+        return new int[]{l,t,r-l,b-t};
+    }
     private static float clamp(float v,float limit){
         return limit<=0?0:Math.min(limit,Math.max(-limit,v));
     }

@@ -196,7 +196,20 @@ public sealed class Media(Cache cache, CancellationToken stop)
 		}
 	}
 
-	private async Task<byte[]> Picture(string file, CancellationToken ct, int max = 2560)
+	public async Task<byte[]> Region(string path,int x,int y,int w,int h,CancellationToken token){
+        using var combined=CancellationTokenSource.CreateLinkedTokenSource(stop,token);
+        var ct=combined.Token;
+        await slots.WaitAsync(ct);
+        try{
+            string crop=$"%[fx:ceil(w*{w}/10000)]x%[fx:ceil(h*{h}/10000)]+%[fx:floor(w*{x}/10000)]+%[fx:floor(h*{y}/10000)]";
+            return await Capture(magick,["-limit","thread","2","-limit","memory","768MiB",
+                "-limit","map","1GiB","-limit","disk","3GiB",path+"[0]","-auto-orient","+repage",
+                "-crop",crop,"+repage","-thumbnail","2560x2560>","-background","#181b20","-alpha","remove",
+                "-colorspace","sRGB","-strip","-quality","92","jpg:-"],ct);
+        }finally{slots.Release();}
+    }
+
+    private async Task<byte[]> Picture(string file, CancellationToken ct, int max = 2560)
 	{
 		try
 		{

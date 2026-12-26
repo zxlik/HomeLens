@@ -4,7 +4,14 @@
 
 **[下载安装包](https://github.com/zxlik/HomeLens/releases/latest)** · [使用说明](使用说明.txt) · [第三方组件](第三方组件.txt)
 
-2.1.2 请同时更新电脑端和手机端。仅在可信家庭局域网使用，HTTP 明文传输，请使用单独的访问密码，不要映射到公网。
+2.2.0 请同时更新电脑端和手机端。仅在可信家庭局域网使用，HTTP 明文传输，请使用单独的访问密码，不要映射到公网。
+
+## 2.2.0
+
+- Windows 监听目录变动，按需更新文件记录，保留手动重扫和离线索引。
+- Android 提供文件夹封面、3 GB 本地缩略图缓存、最近浏览和大图可见区域加载。
+- 视频支持长按 2 倍速、左侧亮度、右侧音量及兼容版渐进播放。限制和回退行为见使用说明。
+- APK 沿用「拾景 2.1」的应用名、包名和签名，版本号 2.2.0。
 
 ## 两台电脑同步开发
 
@@ -42,9 +49,10 @@ if ($p.ExitCode -eq 0) { python package.py }
 ## 安卓逻辑测试
 
 ```cmd
-javac -encoding UTF-8 -d .work/tests Android/AutoNext.java Android/GalleryRows.java Android/PhotoPlan.java Android/PhotoTransform.java Android/VideoFrame.java Android/checks/PhotoPlanTest.java Android/checks/ViewerTest.java Android/checks/GalleryRowsTest.java
+javac -encoding UTF-8 -d .work/tests Android/ThumbStore.java Android/checks/CacheTest.java Android/AutoNext.java Android/GalleryRows.java Android/PhotoPlan.java Android/PhotoTransform.java Android/VideoFrame.java Android/checks/PhotoPlanTest.java Android/checks/ViewerTest.java Android/checks/GalleryRowsTest.java
 java -ea -cp .work/tests cn.homelens.gallery.PhotoPlanTest
 java -ea -cp .work/tests cn.homelens.gallery.ViewerTest
+java -ea -cp .work/tests cn.homelens.gallery.CacheTest
 java -ea -cp .work/tests cn.homelens.gallery.GalleryRowsTest
 ```
 

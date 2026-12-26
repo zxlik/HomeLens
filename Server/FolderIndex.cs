@@ -17,6 +17,7 @@ internal sealed class FolderIndex
     {
         internal string Name { get; } = name;
         internal int Count { get; private set; }
+        internal string? Cover {get;private set;}
         internal int NestedVideos {get;private set;}
         internal long LatestPhoto {get;private set;}
         internal long LatestVideo {get;private set;}
@@ -25,7 +26,7 @@ internal sealed class FolderIndex
         void Include(Item item){
             Count++;
             if(item.Video){NestedVideos++; LatestVideo=Math.Max(LatestVideo,item.Ticks);}
-            else LatestPhoto=Math.Max(LatestPhoto,item.Ticks);
+            else {if(item.Ticks>LatestPhoto||Cover==null)Cover=item.Id; LatestPhoto=Math.Max(LatestPhoto,item.Ticks);}
         }
         internal int VideoCount { get; private set; }
         internal Dictionary<string, Node> Children { get; } = new(StringComparer.OrdinalIgnoreCase);

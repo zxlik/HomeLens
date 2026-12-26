@@ -12,7 +12,7 @@
     <Nullable>annotations</Nullable>
     <DebugType>embedded</DebugType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>2.1.2</Version>
+    <Version>2.2.0</Version>
     <MediaRoot Condition="'$(MediaRoot)' == ''">$(MSBuildProjectDirectory)\..\Win10</MediaRoot>
     <!-- Opt in explicitly for Windows builds with incomplete CET support. -->
     <CETCompat Condition="'$(Win10Compat)' == 'true'">false</CETCompat>

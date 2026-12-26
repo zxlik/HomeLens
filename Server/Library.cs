@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace HomeLens;
 
-public sealed class Library
+public sealed partial class Library
 {
 	public sealed record Snapshot
 	{
@@ -188,11 +188,11 @@ public sealed class Library
 		return changed;
 	}
 
-	public Task Scan()
+	public Task Scan(bool all=true)
 	{
 		lock (gate)
 		{
-			requested = true;
+			full|=all;requested = true;
 			if (Busy)
 			{
 				return worker;
@@ -230,8 +230,12 @@ public sealed class Library
 
 	private void Round()
 	{
-		Mount();
-		int skipped = 0;
+		bool all;
+        lock(gate){all=full;full=false;}
+        if(all)Mount();
+        var batch=new Dictionary<string,string[]>();
+        lock(dirty){foreach(var pair in dirty)batch[pair.Key]=pair.Value.Keys.ToArray();dirty.Clear();}
+        int skipped = 0;
 		foreach (Source src in View.Sources.Values)
 		{
 			string path = src.Mounted;
@@ -241,7 +245,11 @@ public sealed class Library
 			}
 			try
 			{
-				Status = "正在索引 · " + src.Label;
+				if(!all){
+                    if(!batch.TryGetValue(src.Id,out var paths))continue;
+                    if(!paths.Contains("")&&ApplyFiles(src,path,paths))continue;
+                }
+                Status = "正在索引 · " + src.Label;
 				List<Item> list = new List<Item>();
 				Stack<DirectoryInfo> dirs = new Stack<DirectoryInfo>();
 				dirs.Push(new DirectoryInfo(path));
@@ -282,16 +290,7 @@ public sealed class Library
 				{
 					continue;
 				}
-				lock (gate)
-				{
-					if (!roots.Contains(src))
-					{
-						continue;
-					}
-					Storage.Save(FileFor(src.Id), list);
-					Publish(View.Items.Where((Item i) => i.Root != src.Id).Concat(list));
-				}
-
+                Commit(src,list);
 			}
 			catch (IOException)
 			{
