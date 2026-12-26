@@ -16,6 +16,7 @@ internal sealed class FolderIndex
     internal sealed class Node(string name)
     {
         internal string Name { get; } = name;
+        internal long LastAdded { get; private set; }
         internal int Count { get; private set; }
         internal string? Cover {get;private set;}
         internal int NestedVideos {get;private set;}
@@ -25,6 +26,7 @@ internal sealed class FolderIndex
         internal long Latest(string kind)=>kind=="video"?LatestVideo:kind=="photo"?LatestPhoto:Math.Max(LatestVideo,LatestPhoto);
         void Include(Item item){
             Count++;
+            LastAdded=System.Math.Max(LastAdded,item.Added);
             if(item.Video){NestedVideos++; LatestVideo=Math.Max(LatestVideo,item.Ticks);}
             else {if(item.Ticks>LatestPhoto||Cover==null)Cover=item.Id; LatestPhoto=Math.Max(LatestPhoto,item.Ticks);}
         }

@@ -5,7 +5,7 @@ using System.Text;
 
 namespace HomeLens;
 
-public sealed record Item(string Id, string Root, string Relative, long Ticks, long Size, bool Video)
+public sealed record Item(string Id, string Root, string Relative, long Ticks, long Size, bool Video, long Added=0)
 {
 	public static Item From(Source src, string folder, FileInfo file)
 	{

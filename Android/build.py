@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(dir=root.parent/'.work') as d:
             if name.startswith('jni/') and name.endswith('.so'): apk.writestr('lib/'+name[4:],vlc.read(name))
     run(bt/'zipalign.exe','-f','-P','16','4',stage/'base.apk',stage/'aligned.apk')
     sign=[j/'java.exe','-jar',bt/'lib/apksigner.jar']
-    dest=out/('HomeLens-2.2.1-Local.apk' if parallel else 'HomeLens-Android.apk')
+    dest=out/('HomeLens-2.3.0-Local.apk' if parallel else 'HomeLens-Android.apk')
     run(*sign,'sign','--ks',key,'--ks-pass','file:'+str(pw),'--v4-signing-enabled','false','--out',dest,stage/'aligned.apk')
     run(*sign,'verify','--verbose',dest)
     run(bt/'zipalign.exe','-c','-P','16','4',dest)

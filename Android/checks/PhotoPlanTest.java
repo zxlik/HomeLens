@@ -13,6 +13,7 @@ class PhotoPlanTest {
         assert p.choose(92,101)==92;
         for(int i=92;i<=101;i++)if(p.photos.containsKey(i))p.complete(i,"id"+i,true);
         assert p.choose(92,101)==102;
+        assert p.choose(92,101,true)==91;
         for(int i=0;i<20;i++){
             int k=p.choose(92,101);assert k==102+i+(i>=18?1:0):k;
             p.complete(k,"id"+k,true);

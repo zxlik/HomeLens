@@ -14,13 +14,32 @@ public sealed partial class Library
     readonly ConcurrentDictionary<string,ConcurrentDictionary<string,byte>> dirty=new();
 
     bool full;
-    long lastChange;
+    long lastChange,firstChange;
+    volatile bool observing;
+    internal async Task Refresh(string id){
+        await Task.Run(()=>{
+            Mount();
+            if(observing)UpdateWatches();
+            if(id.Length>0)Mark(id,"");
+        },stop);
+        await Scan(id.Length==0);
+    }
+    async Task MonitorChanges(){
+        try{
+            while(!stop.IsCancellationRequested){
+                await Task.Delay(500,stop);
+                FlushChanges();
+            }
+        }catch(OperationCanceledException){}
+    }
     public void Observe()
     {
+        observing=true;
         stop.Register(()=>{ lock(watches){foreach(var w in watches.Values)w.Dispose();watches.Clear();} });
         UpdateWatches();
         // Reconcile once for changes made while this application was closed.
         _=Scan();
+        _=MonitorChanges();
     }
     public void UpdateWatches()
     {
@@ -41,7 +60,7 @@ public sealed partial class Library
                     w.Created+=(_,e)=>Mark(src.Id,e.FullPath);
                     w.Deleted+=(_,e)=>Mark(src.Id,e.FullPath);
                     w.Renamed+=(_,e)=>{Mark(src.Id,e.OldFullPath);Mark(src.Id,e.FullPath);};
-                    w.Error+=(_,_)=>Mark(src.Id,"");
+                    w.Error+=(_,_)=>{Mark(src.Id,"");};
                     watches[src.Id]=w;w.EnableRaisingEvents=true;
                 }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException){
                     Status="目录监听不可用，请手动刷新";
@@ -53,6 +72,7 @@ public sealed partial class Library
     {
         if(stop.IsCancellationRequested||path.Contains(@"\.HomeLens-v1\",StringComparison.OrdinalIgnoreCase))return;
         lock(dirty){
+            if(dirty.IsEmpty)firstChange=Environment.TickCount64;
             var changes=dirty.GetOrAdd(id,_=>new(StringComparer.OrdinalIgnoreCase));
             if(changes.Count>=2048){changes.Clear();path="";}
             if(!changes.ContainsKey(""))changes[path]=0;
@@ -61,7 +81,12 @@ public sealed partial class Library
     }
     public void FlushChanges()
     {
-        if(!dirty.IsEmpty&&!Busy&&Environment.TickCount64-Interlocked.Read(ref lastChange)>900)_=Scan(false);
+        if(Busy||stop.IsCancellationRequested)return;
+        lock(dirty){
+            long now=Environment.TickCount64;
+            if(dirty.IsEmpty||(now-lastChange<900&&now-firstChange<5000))return;
+        }
+        _=Scan(false);
     }
 
     bool ApplyFiles(Source src,string path,IEnumerable<string> paths)
@@ -96,6 +121,13 @@ public sealed partial class Library
         lock(gate){
             if(!roots.Contains(src))return;
             if(File.Exists(FileFor(src.Id))&&View.Items.Count(x=>x.Root==src.Id)==list.Count&&list.All(x=>View.Lookup.ContainsKey(x.Id)))return;
+            var previous=View.Items.Where(x=>x.Root==src.Id).ToDictionary(x=>x.Relative,x=>x.Added,StringComparer.OrdinalIgnoreCase);
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for(int i=0;i<list.Count;i++){
+                var item=list[i];
+                long added=previous.TryGetValue(item.Relative,out var stamp)?stamp:now;
+                if(added!=item.Added)list[i]=item with {Added=added};
+            }
             Storage.Save(FileFor(src.Id),list);
             Publish(View.Items.Where(x=>x.Root!=src.Id).Concat(list));
         }

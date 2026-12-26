@@ -118,9 +118,25 @@ internal static class Diagnostics
 			};
 			client.DefaultRequestHeaders.Add("X-HomeLens", "1");
 			if((await client.PostAsync("/pair", new StringContent(server.Code))).StatusCode!=HttpStatusCode.Unauthorized)throw new IOException("invalid PIN accepted");
-            (await client.PostAsync("/pair", new StringContent(secret))).EnsureSuccessStatusCode();
+            using var paired=await client.PostAsync("/pair?remember=1", new StringContent(secret));
+            paired.EnsureSuccessStatusCode();
+            async Task<string> PostText(string url){
+                using var result=await client.PostAsync(url,new StringContent(""));
+                return await result.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
+            }
+            var key=Convert.FromBase64String(paired.Headers.GetValues("X-HomeLens-Remember").Single());
+            var nonce=await PostText("/challenge");
+            var proof=nonce+":"+Convert.ToBase64String(System.Security.Cryptography.HMACSHA256.HashData(key,System.Text.Encoding.ASCII.GetBytes(nonce)));
+            (await client.PostAsync("/resume",new StringContent(proof))).EnsureSuccessStatusCode();
+            if((await client.PostAsync("/resume",new StringContent(proof))).StatusCode!=HttpStatusCode.Unauthorized)
+                throw new IOException("challenge reused");
             using var bare=new HttpClient(new HttpClientHandler{UseProxy=false,UseCookies=false}){BaseAddress=client.BaseAddress};
             await CheckFiles(client,sampleSource.Id);
+            var firstFrame=await client.GetByteArrayAsync("/frame/"+video.Id+"/0",stop.Token);
+            var laterFrame=await client.GetByteArrayAsync("/frame/"+video.Id+"/2",stop.Token);
+            if(firstFrame.Length<50||laterFrame.Length<50||firstFrame[0]!=255||laterFrame[1]!=216||firstFrame.SequenceEqual(laterFrame))
+                throw new IOException("seek preview");
+            if((await client.GetAsync("/frame/"+video.Id+"/-1")).StatusCode!=HttpStatusCode.BadRequest)throw new IOException("negative seek");
             await CheckRange(client,"/file/"+video.Id,stop.Token);
             if(cache.Stats.bytes!=0)throw new IOException("浏览目录或原片直放写入了缓存");
             async Task<JsonElement> Query(string route){
@@ -223,12 +239,41 @@ internal static class Diagnostics
 			await CheckTransport(client, ts, "full", "full", stop.Token);
             using var live=JsonDocument.Parse(await (await client.PostAsync("/ticket/"+ts+"?live=1",new StringContent(""))).Content.ReadAsStringAsync());
             await CheckRange(bare,live.RootElement.GetProperty("path").GetString(),stop.Token);
+            // Watchers are intentionally not installed yet: reproduce a missed import.
+            async Task RefreshDisk(string srcId){
+                string route="/refresh?src="+srcId;
+                using var response=await client.PostAsync(route,new StringContent(""),stop.Token);
+                response.EnsureSuccessStatusCode();
+                while(true){
+                    using var progress=JsonDocument.Parse(await client.GetStringAsync(route,stop.Token));
+                    if(!progress.RootElement.GetProperty("busy").GetBoolean())break;
+                    await Task.Delay(50,stop.Token);
+                }
+            }
+            string imported=Directory.CreateDirectory(Path.Combine(src,"newalbum")).FullName;
+            string importedFile=Path.Combine(imported,"new.jpg");
+            File.Copy(Path.Combine(src,"测试.jpg"),importedFile);
+            if(lib.View.Items.Any(x=>x.Relative.EndsWith("new.jpg")))throw new IOException("test not isolated");
+            await RefreshDisk(sampleSource.Id);
+            var updated=await Query("/browse?scope=level&src="+sampleSource.Id+"&folder=newalbum");
+            if(updated.GetProperty("items").GetArrayLength()!=1)throw new IOException("manual refresh missed import");
+            using(var imports=JsonDocument.Parse(await client.GetStringAsync("/recent",stop.Token)))
+                if(!imports.RootElement.EnumerateArray().Any(x=>x.GetProperty("name").GetString()=="new.jpg"&&x.GetProperty("added").GetInt64()>0))
+                    throw new IOException("missing recent import");
+            long firstImport=updated.GetProperty("items")[0].GetProperty("added").GetInt64();
+            File.SetLastWriteTimeUtc(importedFile,DateTime.UtcNow.AddYears(-5));
+            await RefreshDisk(sampleSource.Id);
+            if(lib.View.Items.Single(x=>x.Relative.EndsWith("new.jpg")).Added!=firstImport)throw new IOException("import time changed");
+            File.Delete(importedFile);
+            await RefreshDisk("");
+            if(lib.View.Items.Any(x=>x.Relative.EndsWith("new.jpg")))throw new IOException("global refresh missed delete");
+            File.AppendAllText(Path.Combine(folder,"formats.txt"),"PASS manual refresh after missed nested folder import and deletion\n");
             lib.Observe();await lib.Finished;
             var added=Path.Combine(src,"incremental.jpg");
             File.Copy(Path.Combine(src,"测试.jpg"),added);
             async Task WaitChange(bool expected){
                 for(int i=0;i<20;i++){
-                    await Task.Delay(200);lib.FlushChanges();await lib.Finished;
+                    await Task.Delay(200);await lib.Finished;
                     if(lib.View.Items.Any(x=>x.Relative=="incremental.jpg")==expected)return;
                 }
                 throw new IOException("watcher");

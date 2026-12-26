@@ -72,10 +72,10 @@ internal sealed partial class Dashboard : Form
 
 	private bool closing;
 
-	private int ticks;
+	private bool devicesChanged;
     protected override void WndProc(ref Message m){
         base.WndProc(ref m);
-        if(m.Msg==0x219 && (m.WParam.ToInt64()==0x8000||m.WParam.ToInt64()==0x8004))ticks=249;
+        if(m.Msg==0x219 && (m.WParam.ToInt64()==0x8000||m.WParam.ToInt64()==0x8004))devicesChanged=true;
     }
 
 	private bool checking;
@@ -84,7 +84,7 @@ internal sealed partial class Dashboard : Form
 	{
 		Dashboard dashboard = this;
 		SuspendLayout();
-		Text = "拾景  ·  共享文件夹 2.2.0";
+		Text = "拾景  ·  共享文件夹 2.3.0";
 		base.AutoScaleDimensions = new SizeF(96f, 96f);
 		base.AutoScaleMode = AutoScaleMode.Dpi;
 		Font = new Font("Microsoft YaHei UI", 10f);
@@ -100,7 +100,7 @@ internal sealed partial class Dashboard : Form
 		Place(new Label
 		{
 			ForeColor = green
-		}, 124, 27, 340, 34, "共享文件夹   /   电脑端 2.2.0");
+		}, 124, 27, 340, 34, "共享文件夹   /   电脑端 2.3.0");
 		Title("手机连接", 32, 82, 166);
 		Place(network, 182, 88, 408, 34);
 		Btn(power, "开启局域网", 606, 83, 188, Toggle, vivid: true);
@@ -116,7 +116,7 @@ internal sealed partial class Dashboard : Form
 		Btn(remove, "移出列表", 530, 229, 126, RemoveFolder);
 		Btn(sync, "重新扫描", 668, 229, 126, delegate
 		{
-			dashboard.lib?.Scan();
+			if(dashboard.lib!=null)_=dashboard.lib.Refresh("");
 		});
 		Place(sources, 32, 284, 762, 145);
 		Place(status, 32, 438, 762, 32, "请先选择缓存位置，原图和原视频保留在原处。");
@@ -185,13 +185,15 @@ internal sealed partial class Dashboard : Form
 				dashboard.status.Text = dashboard.lib.Status;
 				dashboard.quota.Text = $"{(double)st.Item1 / 1000000000.0:N3} GB  /  200 GB      本次已清理 {st.Item2:N0} 份缓存";
 				dashboard.meter.Value = (int)Math.Min(1000L, st.Item1 * 1000 / 200000000000L);
-				dashboard.lib.FlushChanges();
-                if (++dashboard.ticks % 250 == 0 && !dashboard.checking)
+
+                if (dashboard.devicesChanged && !dashboard.checking)
 				{
-					dashboard.checking = true;
+					dashboard.devicesChanged=false;
+                    dashboard.checking = true;
 					try
 					{
-						if (await Task.Run((Func<bool>)dashboard.lib.Mount) && !dashboard.cancel.IsCancellationRequested)
+						await Task.Run((Func<bool>)dashboard.lib.Mount);
+                        if (!dashboard.cancel.IsCancellationRequested)
 						{
 							dashboard.RefreshList();
 							dashboard.lib.UpdateWatches();

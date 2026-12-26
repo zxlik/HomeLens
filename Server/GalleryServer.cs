@@ -86,7 +86,9 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 				case "/":
 				case "/ui.css":
 				case "/ui.js":
-				case "/pair":
+				case "/challenge":
+                case "/resume":
+                case "/pair":
 				case "/mark.svg":
 					flag = true;
 					break;
@@ -122,7 +124,20 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 			};
 			web.MapGet((file == "index.html") ? "/" : ("/" + file), (Func<IResult>)(() => Results.Stream(typeof(GalleryServer).Assembly.GetManifestResourceStream("HomeLens.web." + file), mime)));
 		}
-		web.MapPost("/pair", (Func<HttpContext, Task<IResult>>)async delegate(HttpContext c)
+		var challenges=new Dictionary<string,(string ip,DateTime expiry)>();
+        byte[] RememberKey()=>HMACSHA256.HashData(Convert.FromBase64String(password!.Digest),"HomeLens remember v1"u8);
+        web.MapPost("/challenge",(HttpContext c)=>{
+            if(password==null)return Results.Unauthorized();
+            string nonce=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            lock(attempts){
+                if(challenges.Count>=512)challenges.Clear();
+                challenges[nonce]=(c.Connection.RemoteIpAddress.ToString(),DateTime.UtcNow.AddSeconds(30));
+            }
+            return Results.Text(nonce);
+        });
+        web.MapPost("/pair",(Func<HttpContext,Task<IResult>>)Pair);
+        web.MapPost("/resume",(Func<HttpContext,Task<IResult>>)Pair);
+        async Task<IResult> Pair(HttpContext c)
 		{
 			string ip = c.Connection.RemoteIpAddress.ToString();
 			using StreamReader r = new StreamReader(c.Request.Body);
@@ -138,12 +153,22 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 				{
 					return Results.StatusCode(429);
 				}
-				if (password==null ? pin != Code : !password.Matches(pin))
+				bool ok;
+                if(c.Request.Path=="/resume"){
+                    var parts=pin.Split(':');
+                    ok=password!=null && parts.Length==2 && challenges.Remove(parts[0],out var challenge)
+                        && challenge.ip==ip && challenge.expiry>DateTime.UtcNow
+                        && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(parts[1]),
+                           System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(HMACSHA256.HashData(RememberKey(),System.Text.Encoding.ASCII.GetBytes(parts[0])))));
+                }else ok=password==null?pin==Code:password.Matches(pin);
+                if (!ok)
 				{
 					attempts[ip] = (a.Item1 + 1, a.Item2);
 					return Results.Unauthorized();
 				}
 				attempts.Remove(ip);
+                if(password!=null && c.Request.Path=="/pair" && c.Request.Query["remember"]=="1")
+                    c.Response.Headers["X-HomeLens-Remember"]=Convert.ToBase64String(RememberKey());
 				c.Response.Cookies.Append("HomeLens", session, new CookieOptions
 				{
 					HttpOnly = true,
@@ -153,13 +178,32 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 				});
 				return Results.Ok();
 			}
-		});
+		}
 		web.MapPost("/logout", (Func<HttpContext, IResult>)delegate(HttpContext c)
 		{
 			c.Response.Cookies.Delete("HomeLens");
 			return Results.Ok();
 		});
-		web.MapGet("/info", (Func<IResult>)delegate
+		// Explicit refresh is independent of directory listing, pagination and preloading.
+        var refreshGate=new object();
+        var scans=new Dictionary<string,Task>();
+        IResult Refresh(HttpContext c){
+            string id=c.Request.Query["src"].ToString();
+            if(id.Length!=0&&!lib.View.Sources.ContainsKey(id))return Results.NotFound();
+            lock(refreshGate){
+                scans.TryGetValue(id,out var job);
+                if(c.Request.Method=="POST"&&(job==null||job.IsCompleted)){
+                    foreach(string old in scans.Keys.Where(k=>k.Length>0&&!lib.View.Sources.ContainsKey(k)).ToArray())scans.Remove(old);
+                    scans[id]=job=lib.Refresh(id);
+                }
+                if(job==null)return Results.NotFound();
+                if(job.IsFaulted||job.IsCanceled)return Results.StatusCode(503);
+                bool offline=id.Length>0&&lib.View.Sources.TryGetValue(id,out var source)&&source.Mounted==null;
+                return Results.Json(new {busy=!job.IsCompleted,offline,status=lib.Status});
+            }
+        }
+        web.MapMethods("/refresh",new[]{"POST","GET"},(Func<HttpContext,IResult>)Refresh);
+        web.MapGet("/info", (Func<IResult>)delegate
 		{
 			Library.Snapshot view = lib.View;
 			(long, long) stats = lib.CacheStore.Stats;
@@ -175,12 +219,19 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 				{
 					id = s.Id,
 					name = s.Label,
+                    added=view.Folders.Value.Find(s.Id,"").LastAdded,
 					count = view.Folders.Value.Find(s.Id, "").Count,
 					online = (s.Mounted != null)
 				})
 			});
 		});
-		web.MapGet("/items", (Func<HttpContext, IResult>)((HttpContext c) => List(c.Request.Query)));
+		web.MapGet("/recent", () => {
+            var view=lib.View;
+            return Results.Json(view.Items.Where(x=>x.Added>0).OrderByDescending(x=>x.Added).Take(200)
+                .Select(x=>new {id=x.Id,src=x.Root,root=view.Sources[x.Root].Label,dir=Path.GetDirectoryName(x.Relative),
+                    name=Path.GetFileName(x.Relative),video=x.Video,added=x.Added}));
+        });
+        web.MapGet("/items", (Func<HttpContext, IResult>)((HttpContext c) => List(c.Request.Query)));
 		web.MapGet("/browse", (Func<HttpContext, IResult>)(c => Browse(c.Request.Query)));
 		web.MapGet("/episodes/{id}",(Func<string,HttpContext,IResult>)((id,c)=>{
             var view=lib.View;
@@ -222,7 +273,16 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 			}
 			return Results.Json(sortedSet);
 		});
-		web.MapGet("/img/{id}/{size}", (Func<string, string, HttpContext, Task<IResult>>)async delegate(string id, string size, HttpContext ctx)
+		web.MapGet("/frame/{id}/{second:int}",async Task<IResult>(string id,int second,HttpContext ctx)=>{
+            var view=lib.View;
+            if(second<0||second>604800)return Results.BadRequest();
+            if(!view.Lookup.TryGetValue(id,out var item)||!item.Video)return Results.NotFound();
+            var path=view.Sources[item.Root].Resolve(item);
+            if(path==null)return Results.NotFound();
+            var bytes=await lib.Renderer.SeekFrame(path,second,ctx.RequestAborted);
+            return bytes.Length==0?Results.NoContent():Results.Bytes(bytes,"image/jpeg");
+        });
+        web.MapGet("/img/{id}/{size}", (Func<string, string, HttpContext, Task<IResult>>)async delegate(string id, string size, HttpContext ctx)
 		{
 			Library.Snapshot view = lib.View;
 			if (!view.Lookup.TryGetValue(id, out Item x))
@@ -313,6 +373,7 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
 		return new
 		{
 			id = x.Id,
+            added=x.Added,
 			src = x.Root,
 			name = Path.GetFileName(x.Relative),
 			dir = Path.GetDirectoryName(x.Relative),
@@ -349,7 +410,7 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
         var media=new List<object>();
         for(;i<end && page.Count+media.Count<60;i++){
             if(i<folders.Length){
-                var d=folders[i];page.Add(new {name=d.Name,cover=kind=="video"?null:d.Cover,count=d.Matching(kind),latest=d.Latest(kind)});
+                var d=folders[i];page.Add(new {name=d.Name,added=d.LastAdded,cover=kind=="video"?null:d.Cover,count=d.Matching(kind),latest=d.Latest(kind)});
             }else{
                 int j=i-folders.Length;
                 var x=files[sort=="old"||sort=="reverse"?files.Count-1-j:j];
@@ -357,7 +418,7 @@ public sealed class GalleryServer(Library lib, Endpoint endpoint, PasswordHash? 
             }
         }
         return Results.Json(new{scope="level",hasFolders=node.Subfolders.Length>0,folders=page,items=media,
-            revision,next=i<end?i:-1,dirCount=folders.Length,fileCount=count});
+            revision,next=i<end?i:-1,dirCount=folders.Length,fileCount=count,photoCount=kind=="video"||foldersOnly?0:term.Length>0?files.Count(x=>!x.Video):files.Count-node.VideoCount});
     }
 
     private IResult Browse(IQueryCollection q)

@@ -145,7 +145,21 @@ public sealed class Media(Cache cache, CancellationToken stop)
 		};
 	}
 
-	private async Task<byte[]> Frame(string file, CancellationToken ct, int bound = 1920)
+	private readonly SemaphoreSlim frameSlot=new(1,1);
+    internal async Task<byte[]> SeekFrame(string path,int second,CancellationToken ct)
+    {
+        if(!frameSlot.Wait(0))return Array.Empty<byte>();
+        try{
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct,stop);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            string[] args=["-ss",second.ToString(System.Globalization.CultureInfo.InvariantCulture),..Input(path),
+                "-map","0:v:0","-frames:v","1","-vf","scale=320:180:force_original_aspect_ratio=decrease",
+                "-q:v","5","-c:v","mjpeg","-f","image2pipe","pipe:1"];
+            return await Capture(ffmpeg,args,timeout.Token);
+        }finally{frameSlot.Release();}
+    }
+
+    private async Task<byte[]> Frame(string file, CancellationToken ct, int bound = 1920)
 	{
 		string exe = ffmpeg;
 		string[] array = Input(file);

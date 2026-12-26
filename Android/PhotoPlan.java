@@ -13,11 +13,12 @@ final class PhotoPlan {
         if(ok){ready.add(id);failed.remove(id);}
         else if(!ready.contains(id))failed.add(id);
     }
-    int choose(int first,int last){
+    int choose(int first,int last){return choose(first,last,false);}
+    int choose(int first,int last,boolean backwards){
         Integer visible=pending.ceilingKey(first);
         if(visible!=null&&visible<=last)return visible;
         int n=0;
-        for(int i:photos.tailMap(last,false).keySet()){
+        for(int i:backwards?photos.headMap(first,false).descendingKeySet():photos.tailMap(last,false).keySet()){
             if(++n>20)break;
             if(pending.containsKey(i))return i;
         }
