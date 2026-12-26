@@ -1,0 +1,91 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f8f9f6"><title>拾景 · 共享文件夹</title>
+<link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+</head><body>
+<section id="pair" hidden>
+  <form id="pairForm">
+    <img src="/mark.svg" width="61" height="61" alt=""><h1>连接拾景</h1>
+    <p>输入固定密码或电脑端的临时配对码</p>
+    <input id="pin" type="password" placeholder="访问密码" aria-label="配对码" maxlength="64" autocomplete="one-time-code" required>
+    <button class="go">查看共享文件夹</button><small id="err"></small>
+  </form>
+</section>
+<main hidden>
+<header>
+<div id="topline" class="line">
+  <img id="brand" src="/mark.svg" width="32" height="32" alt="拾景">
+  <button id="up" hidden aria-label="返回上一级"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+  <h1 id="title">共享文件夹</h1>
+  <button id="find" aria-label="搜索"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
+  <button id="drive" aria-label="电脑连接与缓存"><svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></svg></button>
+</div>
+<nav id="crumbs" aria-label="当前位置" hidden></nav>
+<div id="search" hidden><input type="search" placeholder="搜索所有共享中的文件" maxlength="120" id="term"><button id="cancel">取消</button></div>
+<div id="toolbar">
+  <small id="count" role="status"></small>
+  <label id="sortBox" hidden><svg viewBox="0 0 24 24"><path d="M3 5h12M3 11h8M3 17h4M17 9v11m-4-4 4 4 4-4"/></svg><select aria-label="文件排序" id="sort"><option value="name">名称</option><option value="date">最新</option></select></label>
+  <label id="filterBox" hidden><select id="filter" aria-label="文件类型"><option value="">全部</option><option value="photo">照片</option><option value="video">视频</option></select><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></label>
+</div>
+</header>
+<section id="wall" aria-label="文件夹和文件"></section>
+<p id="more"></p>
+</main>
+<div id="shade" hidden><section id="sheet">
+<div class="line"><h2 id="selector">我的硬盘</h2><button id="done">完成</button></div>
+<section id="vols"></section>
+<div id="usage"></div><progress id="bar" max="1"></progress>
+<small id="phase"></small>
+<button id="logout">断开连接</button>
+</section></div>
+<section id="viewer" hidden>
+<div id="ambience"></div>
+<div id="stage"><img id="picture" alt=""><video id="player" hidden playsinline preload="metadata"></video></div>
+<div id="cap" class="chrome">
+ <button class="glass" id="back" aria-label="返回"><svg viewBox="0 0 24 24"><path d="m15 4.5-7.5 7.5 7.5 7.5"/></svg></button>
+ <div id="headings"><b id="headline"></b><div id="subhead"><span id="subtitle"></span><span id="pos"></span></div></div>
+ <button id="about" class="glass" aria-label="文件详情"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11.4v5M12 7.4v.3" stroke-width="2.2"/></svg></button>
+ <button id="rotateScreen" class="glass" hidden aria-label="切换到横屏"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M18.5 10.5v3"/></svg><span>横屏</span></button>
+ <button id="queueButton" class="glass" hidden><svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h8M4 19h8"/><path fill="currentColor" d="m16.5 10.5 5.5 4-5.5 4Z"/></svg>选集</button>
+</div>
+<p id="hint" role="status" hidden></p>
+<div id="scrub" hidden><strong id="offset"></strong><div><b id="targetTime"></b><span id="totalTime"></span></div><div class="track"><i id="played"></i></div></div>
+<div id="photos" class="chrome">
+ <div id="strip" aria-label="附近的照片"></div>
+ <div class="photoButtons">
+  <button id="prev" aria-label="上一项"><svg viewBox="0 0 24 24"><path d="M4 5v14M20 12H8m6-6-6 6 6 6"/></svg></button>
+  <button id="full"><svg viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3"/><circle cx="12" cy="12" r="4.3"/></svg><span id="quality"></span><small id="originalSize"></small></button>
+  <button id="next" aria-label="下一项"><svg viewBox="0 0 24 24"><path d="M20 5v14M4 12h12m-6-6 6 6-6 6"/></svg></button>
+ </div>
+</div>
+<div id="transport" class="chrome" hidden>
+ <div class="clockrow">
+  <button id="sound" aria-label="静音"><svg viewBox="0 0 24 24"><path d="M11 4 5.5 9H2v6h3.5l5.5 5z"/><path id="wave" d="M15.5 8.5q3 3.5 0 7M18.5 5q6.5 7 0 14"/></svg></button>
+  <div id="times"><span id="elapsed">00:00</span><i>/</i><span id="duration">--:--</span></div>
+  <button id="rate" aria-label="播放速度">1.0×</button>
+  <button id="source" aria-label="切换视频版本"></button>
+  <button id="expand" aria-label="切换画面大小"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+ </div>
+ <input type="range" aria-label="播放进度" id="seek" min="0" max="1000" value="0">
+ <div class="mediaButtons">
+  <button id="prevEpisode" aria-label="上一集" title="上一集"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5.5 9 12l10 6.5Z" fill="currentColor"/></svg></button>
+  <button id="rewind" aria-label="后退 10 秒"><svg viewBox="0 0 28 28"><path d="M5 10a10 10 0 1 1-.4 8M5 4.5V10h5.5"/><text x="14" y="18.6">10</text></svg></button>
+  <button id="play" aria-label="播放"><svg viewBox="0 0 24 24"><path id="playShape" d="M7 4.5 20 12 7 19.5Z"/></svg></button>
+  <button id="forward" aria-label="快进 10 秒"><svg viewBox="0 0 28 28"><path d="M23 10a10 10 0 1 0 .4 8M23 4.5V10h-5.5"/><text x="14" y="18.6">10</text></svg></button>
+  <button id="nextEpisode" aria-label="下一集" title="下一集"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5.5 15 12 5 18.5Z" fill="currentColor"/></svg></button>
+ </div>
+</div>
+<aside id="panel" hidden><div id="drawer" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+ <div class="line"><h2 id="sheetTitle"></h2>
+ <button id="continuous" role="switch" aria-checked="true" hidden>自动连播<span></span></button>
+ <button class="glass" id="closeSheet" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+ <div id="episodeList" hidden></div>
+ <div id="details">
+  <h3 id="file"></h3><p id="meta"></p>
+  <dl><dt>所在硬盘</dt><dd id="mount"></dd><dt>文件夹</dt><dd id="path"></dd><dt>修改时间</dt><dd id="modified"></dd></dl>
+ </div>
+ <div id="options"></div>
+</div></aside>
+</section>
+<div hidden id="toast"></div>
+</body></html>

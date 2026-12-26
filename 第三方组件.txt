@@ -1,0 +1,7 @@
+Android 原生播放器使用 VideoLAN LibVLC for Android 3.6.5 (org.videolan.android:libvlc-all:3.6.5)。
+二进制 https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.6.5/
+项目及源码 https://code.videolan.org/videolan/vlc-android
+VLC 核心源码 https://code.videolan.org/videolan/vlc
+LGPL 2.1 https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+AAR SHA-256 6a15a1f7acd0738a31acce0c7e5eb6f5f340b62e6b64d8f83df547da56a44b47
+Windows 端的 .NET、FFmpeg、ImageMagick、hls.js 来源和许可请参阅 licenses 与 tools 内的文件。
