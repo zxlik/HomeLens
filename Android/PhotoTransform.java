@@ -17,12 +17,24 @@ final class PhotoTransform {
         if(oldWidth>0&&oldHeight>0)move(x*displayWidth/oldWidth,y*displayHeight/oldHeight);
     }
     void scale(float factor,float focusX,float focusY){
-        if(!Float.isFinite(factor)||factor<=0)return;
+        if(!Float.isFinite(factor)||factor<=0||!Float.isFinite(focusX)||!Float.isFinite(focusY))return;
         float next=Math.max(1,Math.min(8,zoom*factor)),k=next/zoom;
         zoom=next;
         move(x*k+(focusX-width/2f)*(1-k),y*k+(focusY-height/2f)*(1-k));
     }
+    // Pinch may cross the fitted size slightly. Release springs back to exactly 1.
+    void pinch(float factor,float focusX,float focusY,float dx,float dy){
+        if(!Float.isFinite(factor)||factor<=0||!Float.isFinite(focusX)||!Float.isFinite(focusY))return;
+        float next=Math.max(.86f,Math.min(8f,zoom*factor)),k=next/zoom;
+        zoom=next;
+        move((x+dx)*k+(focusX-width/2f)*(1-k),(y+dy)*k+(focusY-height/2f)*(1-k));
+    }
+    void frame(float z,float tx,float ty){
+        if(!Float.isFinite(z)||z<=0||z==1){zoom=1;x=y=0;return;}
+        zoom=Math.max(.86f,Math.min(8,z));move(tx,ty);
+    }
     void move(float dx,float dy){
+        if(!Float.isFinite(dx)||!Float.isFinite(dy)){x=y=0;return;}
         x=clamp(dx,(displayWidth*zoom-width)/2);
         y=clamp(dy,(displayHeight*zoom-height)/2);
     }

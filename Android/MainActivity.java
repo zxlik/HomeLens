@@ -754,6 +754,7 @@ public final class MainActivity extends Activity {
     SeekBar seek;
     PhotoView photo;
     ImageView neighbor;
+    FrameLayout pageLayer;
     int photoIndex;
     boolean fill,manual,dragging,compatible,autoOriented;
     long resumeAt;
@@ -772,22 +773,93 @@ public final class MainActivity extends Activity {
     }
     final ExecutorService crops=Executors.newSingleThreadExecutor();
     class PhotoView extends ImageView {
-        Bitmap patch;
-        int[] area;
-        volatile int change;
-        final Paint filter=new Paint(Paint.FILTER_BITMAP_FLAG);
+        final PhotoTransform view=new PhotoTransform();
+        final ImageView detail=new ImageView(MainActivity.this);
         final Runnable refine=this::requestRegion;
-        void schedule(){
+        volatile int change;
+        android.animation.ValueAnimator motion;
+        boolean touching;
+        PhotoView(){
+            super(MainActivity.this);
+            setScaleType(ScaleType.FIT_CENTER);
+            detail.setScaleType(ScaleType.FIT_XY);
+            detail.setVisibility(GONE);
+        }
+        void clearDetail(){
             change++;ui.removeCallbacks(refine);
-            if(view.zoom<1.6f){patch=null;area=null;return;}
-            if(foreground&&photo==this&&!"original".equals(getTag()))ui.postDelayed(refine,310);
+            detail.animate().cancel();detail.setVisibility(GONE);detail.setImageDrawable(null);
+        }
+        void schedule(){
+            ui.removeCallbacks(refine);
+            if(!touching&&motion==null&&view.zoom>=1.6f&&foreground&&photo==this&&!"original".equals(getTag()))
+                ui.postDelayed(refine,260);
+        }
+        void updateBounds(){
+            Drawable d=getDrawable();
+            if(d==null||getWidth()==0||getHeight()==0)return;
+            view.layout(getWidth(),getHeight(),d.getIntrinsicWidth(),d.getIntrinsicHeight());
+            render();
         }
         @Override public void setImageBitmap(Bitmap value){
-            super.setImageBitmap(value);patch=null;area=null;schedule();
+            if(value==null||value.isRecycled())return;
+            // Very large textures can exceed a device's GPU limits. Rasterize just
+            // the fitted viewport on those images and refine it using detail tiles.
+            boolean huge=Math.max(value.getWidth(),value.getHeight())>4096;
+            setLayerType(huge?LAYER_TYPE_SOFTWARE:LAYER_TYPE_NONE,null);
+            super.setImageBitmap(value);
+            clearDetail();updateBounds();
+        }
+        @Override protected void onSizeChanged(int w,int h,int ow,int oh){
+            super.onSizeChanged(w,h,ow,oh);
+            cancelMotion();clearDetail();updateBounds();
+        }
+        void render(){
+            // Fit the whole bitmap natively. Zoom only this child, never the touch target.
+            if(detail.getVisibility()==VISIBLE)clearDetail();
+            setScaleX(view.zoom);setScaleY(view.zoom);
+            setTranslationX(view.x);setTranslationY(view.y);
+            schedule();
+        }
+        void cancelMotion(){
+            if(motion!=null){motion.cancel();motion=null;}
+        }
+        void zoomTo(float target,float fx,float fy){
+            cancelMotion();clearDetail();
+            float z=view.zoom,x=view.x,y=view.y;
+            view.scale(target/z,fx,fy);
+            float endX=target==1?0:view.x,endY=target==1?0:view.y;
+            view.frame(z,x,y);
+            motion=android.animation.ValueAnimator.ofFloat(0f,1f);
+            motion.setDuration(z<1?210:target==1?240:285);
+            motion.setInterpolator(new android.view.animation.PathInterpolator(.2f,.75f,.22f,1f));
+            motion.addUpdateListener(anim->{
+                if(photo!=this||motion!=anim)return;
+                float f=(float)anim.getAnimatedValue();
+                if(f>=1){view.frame(target,endX,endY);motion=null;}
+                else view.frame(z+(target-z)*f,x+(endX-x)*f,y+(endY-y)*f);
+                render();
+            });
+            motion.start();
+        }
+        void settle(){
+            touching=false;
+            if(motion==null&&view.zoom!=1f&&view.zoom<1.09f)zoomTo(1,getWidth()/2f,getHeight()/2f);
+            else schedule();
+        }
+        void showRegion(Bitmap b,int[] a){
+            if(view.zoom<1.6f||motion!=null||touching)return;
+            float w=view.displayWidth*view.zoom,h=view.displayHeight*view.zoom;
+            FrameLayout.LayoutParams box=new FrameLayout.LayoutParams(
+                Math.max(1,Math.round(w*a[2]/10000f)),Math.max(1,Math.round(h*a[3]/10000f)),Gravity.LEFT|Gravity.TOP);
+            detail.setLayoutParams(box);
+            detail.setTranslationX((getWidth()-w)/2+view.x+w*a[0]/10000f);
+            detail.setTranslationY((getHeight()-h)/2+view.y+h*a[1]/10000f);
+            detail.setImageBitmap(b);detail.setAlpha(0f);detail.setVisibility(VISIBLE);
+            detail.animate().alpha(1f).setDuration(150).start();
         }
         void requestRegion(){
             int[] a=view.region();
-            if(photo!=this||!foreground||a==null||Arrays.equals(a,area)||crops.isShutdown())return;
+            if(photo!=this||!foreground||a==null||touching||motion!=null||crops.isShutdown())return;
             String url=base+"/region/"+current.optString("id")+"/"+a[0]+"/"+a[1]+"/"+a[2]+"/"+a[3],auth=cookie;
             int stamp=change,t=version;
             crops.execute(()->{
@@ -799,7 +871,7 @@ public final class MainActivity extends Activity {
                         Bitmap b=BitmapFactory.decodeStream(in);
                         ui.post(()->{
                             if(photo==this&&foreground&&change==stamp&&t==version&&b!=null){
-                                patch=b;area=a;invalidate();
+                                showRegion(b,a);
                             }
                         });
                     }
@@ -807,32 +879,6 @@ public final class MainActivity extends Activity {
                 finally{if(c!=null)c.disconnect();}
             });
         }
-        @Override protected void onSizeChanged(int w,int h,int ow,int oh){
-            super.onSizeChanged(w,h,ow,oh);schedule();
-        }
-        final PhotoTransform view=new PhotoTransform();
-        PhotoView(){super(MainActivity.this);setScaleType(ScaleType.FIT_CENTER);}
-        // Draw against the actual viewport and current drawable on every frame.
-        // Opening from a thumbnail can deliver the bitmap before layout.
-        @Override protected void onDraw(Canvas c){
-            Drawable d=getDrawable();
-            if(d==null||getWidth()<=0||getHeight()<=0)return;
-            int w=d.getIntrinsicWidth(),h=d.getIntrinsicHeight();
-            if(w<=0||h<=0){super.onDraw(c);return;}
-            view.layout(getWidth(),getHeight(),w,h);
-            int saved=c.save();
-            c.translate(getWidth()/2f+view.x,getHeight()/2f+view.y);
-            c.scale(view.fit*view.zoom,view.fit*view.zoom);
-            c.translate(-w/2f,-h/2f);
-            d.setBounds(0,0,w,h);d.draw(c);
-            if(patch!=null&&area!=null){
-                float sx=w/10000f,sy=h/10000f;
-                c.drawBitmap(patch,null,new RectF(area[0]*sx,area[1]*sy,
-                    (area[0]+area[2])*sx,(area[1]+area[3])*sy),filter);
-            }
-            c.restoreToCount(saved);
-        }
-        void render(){postInvalidateOnAnimation();schedule();}
     }
     final AutoNext advance=new AutoNext();
     boolean listReady;
@@ -887,13 +933,19 @@ public final class MainActivity extends Activity {
             resumeAt=automatic?0:prefs.getLong("pos."+id,0);
             requestVideo(false);
         }else{
-            photoIndex=entries.indexOf(entry);photo=new PhotoView();layer(photo,-1,-1,Gravity.CENTER);
+            photoIndex=entries.indexOf(entry);pageLayer=new FrameLayout(this);layer(pageLayer,-1,-1,Gravity.CENTER);
+            photo=new PhotoView();pageLayer.addView(photo,-1,-1);pageLayer.addView(photo.detail,1,1);
             neighbor=new ImageView(this);neighbor.setScaleType(ImageView.ScaleType.FIT_CENTER);
             neighbor.setVisibility(View.GONE);layer(neighbor,-1,-1,Gravity.CENTER);
             Bitmap thumb=cache.get("/img/"+id+"/s");
             if(thumb!=null)photo.setImageBitmap(thumb);
             else showHint("正在载入照片…");
             picture(photo,"/img/"+id+"/l",false);
+            TextView fitPhoto=btn("复原",()->{
+                pageLayer.animate().cancel();pageLayer.setTranslationX(0);pageLayer.setAlpha(1);
+                neighbor.setVisibility(View.GONE);photo.zoomTo(1,0,0);
+            });
+            fitPhoto.setBackground(ripple(GLASS,20));add(header,fitPhoto,-2,38,0);
             add(header,icon(R.drawable.ic_info,"照片信息",()->{
                 Drawable image=photo.getDrawable();
                 String dimensions=image==null?"":"\n当前显示  "+image.getIntrinsicWidth()+" × "+image.getIntrinsicHeight();
@@ -930,13 +982,13 @@ public final class MainActivity extends Activity {
         int i=nearbyIndex(dir);
         Bitmap preview=i<0?null:cache.get("/img/"+entries.get(i).optString("id")+"/s");
         if(preview==null){
-            neighbor.setVisibility(View.GONE);photo.setTranslationX(delta*.2f);return;
+            neighbor.setVisibility(View.GONE);pageLayer.setTranslationX(delta*.2f);return;
         }
         neighbor.setImageBitmap(preview);neighbor.setVisibility(View.VISIBLE);
-        neighbor.setTranslationX(delta+dir*(photo.getWidth()+dp(10)));photo.setTranslationX(delta);
+        neighbor.setTranslationX(delta+dir*(photo.getWidth()+dp(10)));pageLayer.setTranslationX(delta);
     }
     void resetSlide(){
-        photo.animate().translationX(0).setDuration(160).start();
+        pageLayer.animate().translationX(0).setDuration(160).start();
         if(neighbor.getVisibility()==View.VISIBLE){
             float edge=(neighbor.getTranslationX()<0?-1:1)*(photo.getWidth()+dp(10));
             neighbor.animate().translationX(edge).setDuration(160).start();
@@ -946,11 +998,11 @@ public final class MainActivity extends Activity {
         pendingNext=false;
         int i=nearbyIndex(dir);
         if(i>=0){
-            boolean preview=neighbor.getVisibility()==View.VISIBLE&&neighbor.getTranslationX()*dir>0&&photo.getTranslationX()*dir<0;
+            boolean preview=neighbor.getVisibility()==View.VISIBLE&&neighbor.getTranslationX()*dir>0&&pageLayer.getTranslationX()*dir<0;
             float offset=preview?neighbor.getTranslationX():dir*dp(56);
             open(entries.get(i));
-            photo.setTranslationX(offset);photo.setAlpha(preview?1:.45f);
-            photo.animate().translationX(0).alpha(1).setDuration(180).start();
+            pageLayer.setTranslationX(offset);pageLayer.setAlpha(preview?1:.45f);
+            pageLayer.animate().translationX(0).alpha(1).setDuration(180).start();
             int row=rows.rowOf(i);
             if(row<grid.getFirstVisiblePosition()||row>grid.getLastVisiblePosition())grid.setSelection(row);
             return;
@@ -1148,9 +1200,16 @@ public final class MainActivity extends Activity {
     void gestures(){
         int t=version;
         ScaleGestureDetector pinch=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+            float lastX,lastY;
+            public boolean onScaleBegin(ScaleGestureDetector d){
+                lastX=d.getFocusX();lastY=d.getFocusY();
+                return version==t&&photo!=null;
+            }
             public boolean onScale(ScaleGestureDetector d){
                 if(version==t&&photo!=null){
-                    photo.view.scale(d.getScaleFactor(),d.getFocusX(),d.getFocusY());photo.render();
+                    float fx=d.getFocusX(),fy=d.getFocusY();
+                    photo.view.pinch(d.getScaleFactor(),fx,fy,fx-lastX,fy-lastY);
+                    lastX=fx;lastY=fy;photo.render();
                 }
                 return true;
             }
@@ -1167,8 +1226,7 @@ public final class MainActivity extends Activity {
             public boolean onDoubleTap(MotionEvent e){
                 if(version!=t)return true;
                 if(photo!=null){
-                    PhotoTransform view=photo.view;
-                    view.scale(view.zoom>1?1/view.zoom:2.5f,e.getX(),e.getY());photo.render();
+                    photo.zoomTo(photo.view.zoom>1.01f?1f:2.75f,e.getX(),e.getY());
                 }else if(e.getX()<screen.getWidth()*.28f||e.getX()>screen.getWidth()*.72f){
                     boolean forward=e.getX()>screen.getWidth()/2f;
                     skip(forward?10000:-10000);msg(forward?"快进 10 秒":"后退 10 秒");
@@ -1176,20 +1234,25 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
-        View surface=photo!=null?photo:screen;
+        View surface=screen;
         surface.setOnTouchListener(new View.OnTouchListener(){
             float x,y,px,py;long start,target;boolean multi,swipe,vertical;
             float brightness;int volume;android.media.AudioManager audio=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
             public boolean onTouch(View v,MotionEvent e){
                 if(version!=t)return true;
+                if(photo!=null&&(e.getActionMasked()==MotionEvent.ACTION_DOWN||e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)){
+                    photo.cancelMotion();photo.touching=true;photo.change++;ui.removeCallbacks(photo.refine);
+                    if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)photo.clearDetail();
+                }
                 pinch.onTouchEvent(e);tap.onTouchEvent(e);
+                if(photo!=null&&(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL))photo.settle();
                 float dx=e.getX()-x,dy=e.getY()-y;
                 if(boost){
                     if(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL)stopBoost();
                     return true;
                 }
                 if(e.getPointerCount()>1&&!multi){
-                    multi=true;if(photo!=null)resetSlide();
+                    multi=true;if(photo!=null){pageLayer.animate().cancel();pageLayer.setTranslationX(0);neighbor.setVisibility(View.GONE);}
                 }
                 switch(e.getActionMasked()){
                     case MotionEvent.ACTION_DOWN:
@@ -1200,12 +1263,12 @@ public final class MainActivity extends Activity {
                             volume=audio.getStreamVolume(3);
                         }start=player==null?0:Math.max(0,player.getTime());
                         if(photo!=null){
-                            photo.animate().cancel();photo.setTranslationX(0);photo.setAlpha(1);
+                            pageLayer.animate().cancel();pageLayer.setTranslationX(0);pageLayer.setAlpha(1);
                             neighbor.animate().cancel();neighbor.setVisibility(View.GONE);
                             px=photo.view.x;py=photo.view.y;
                         }break;
                     case MotionEvent.ACTION_MOVE:
-                        if(multi)break;
+                        if(multi||(photo!=null&&photo.motion!=null))break;
                         if(player!=null&&!swipe&&(vertical||Math.abs(dy)>dp(16)&&Math.abs(dy)>Math.abs(dx)*1.4f)){
                             vertical=true;float diff=-dy/v.getHeight();
                             if(x<v.getWidth()/2f){
@@ -1249,7 +1312,7 @@ public final class MainActivity extends Activity {
     }
     void removeViewer(){
         advance.cancel();version++;track++;remember();releasePlayer();dragging=false;pendingNext=false;
-        if(photo!=null){photo.change++;ui.removeCallbacks(photo.refine);}root.removeView(screen);screen=null;photo=null;neighbor=null;canvas=null;transport=null;
+        if(photo!=null){photo.cancelMotion();photo.clearDetail();pageLayer.animate().cancel();pageLayer=null;}root.removeView(screen);screen=null;photo=null;neighbor=null;canvas=null;transport=null;
         header=controls=null;hint=clock=source=rotate=speed=null;play=fitButton=null;seek=null;
     }
     void closeViewer(){
