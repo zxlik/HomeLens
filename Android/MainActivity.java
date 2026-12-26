@@ -774,6 +774,9 @@ public final class MainActivity extends Activity {
     final ExecutorService crops=Executors.newSingleThreadExecutor();
     class PhotoView extends ImageView {
         final PhotoTransform view=new PhotoTransform();
+        // Keep an independently drawn thumbnail below the main image. Neither
+        // touch transitions nor late region responses replace this fallback.
+        final ImageView fallback=new ImageView(MainActivity.this);
         final ImageView detail=new ImageView(MainActivity.this);
         final Runnable refine=this::requestRegion;
         volatile int change;
@@ -782,6 +785,10 @@ public final class MainActivity extends Activity {
         PhotoView(){
             super(MainActivity.this);
             setScaleType(ScaleType.FIT_CENTER);
+            fallback.setScaleType(ScaleType.FIT_CENTER);
+            if(Build.VERSION.SDK_INT>=29){
+                setForceDarkAllowed(false);fallback.setForceDarkAllowed(false);detail.setForceDarkAllowed(false);
+            }
             detail.setScaleType(ScaleType.FIT_XY);
             detail.setVisibility(GONE);
         }
@@ -791,7 +798,7 @@ public final class MainActivity extends Activity {
         }
         void schedule(){
             ui.removeCallbacks(refine);
-            if(!touching&&motion==null&&view.zoom>=1.6f&&foreground&&photo==this&&!"original".equals(getTag()))
+            if(detail.getVisibility()!=VISIBLE&&!touching&&motion==null&&view.zoom>=1.6f&&foreground&&photo==this&&!"original".equals(getTag()))
                 ui.postDelayed(refine,260);
         }
         void updateBounds(){
@@ -806,6 +813,7 @@ public final class MainActivity extends Activity {
             // the fitted viewport on those images and refine it using detail tiles.
             boolean huge=Math.max(value.getWidth(),value.getHeight())>4096;
             setLayerType(huge?LAYER_TYPE_SOFTWARE:LAYER_TYPE_NONE,null);
+            if(fallback.getDrawable()==null)fallback.setImageBitmap(value);
             super.setImageBitmap(value);
             clearDetail();updateBounds();
         }
@@ -818,6 +826,8 @@ public final class MainActivity extends Activity {
             if(detail.getVisibility()==VISIBLE)clearDetail();
             setScaleX(view.zoom);setScaleY(view.zoom);
             setTranslationX(view.x);setTranslationY(view.y);
+            fallback.setScaleX(view.zoom);fallback.setScaleY(view.zoom);
+            fallback.setTranslationX(view.x);fallback.setTranslationY(view.y);
             schedule();
         }
         void cancelMotion(){
@@ -934,7 +944,9 @@ public final class MainActivity extends Activity {
             requestVideo(false);
         }else{
             photoIndex=entries.indexOf(entry);pageLayer=new FrameLayout(this);layer(pageLayer,-1,-1,Gravity.CENTER);
-            photo=new PhotoView();pageLayer.addView(photo,-1,-1);pageLayer.addView(photo.detail,1,1);
+            photo=new PhotoView();
+            if(Build.VERSION.SDK_INT>=29)pageLayer.setForceDarkAllowed(false);
+            pageLayer.addView(photo.fallback,-1,-1);pageLayer.addView(photo,-1,-1);pageLayer.addView(photo.detail,1,1);
             neighbor=new ImageView(this);neighbor.setScaleType(ImageView.ScaleType.FIT_CENTER);
             neighbor.setVisibility(View.GONE);layer(neighbor,-1,-1,Gravity.CENTER);
             Bitmap thumb=cache.get("/img/"+id+"/s");
@@ -1242,7 +1254,7 @@ public final class MainActivity extends Activity {
                 if(version!=t)return true;
                 if(photo!=null&&(e.getActionMasked()==MotionEvent.ACTION_DOWN||e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)){
                     photo.cancelMotion();photo.touching=true;photo.change++;ui.removeCallbacks(photo.refine);
-                    if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)photo.clearDetail();
+                    // Keep the previous detail until the first actual movement.
                 }
                 pinch.onTouchEvent(e);tap.onTouchEvent(e);
                 if(photo!=null&&(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL))photo.settle();
